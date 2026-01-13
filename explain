@@ -1,0 +1,424 @@
+
+
+## **Header Files**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+```
+- Same as before: standard input/output and standard library
+
+```c
+#include <pthread.h>
+```
+- **New!** Includes the POSIX threads library
+- Provides functions for creating and managing threads (`pthread_create`, `pthread_join`, etc.)
+
+---
+
+## **Global Variables**
+
+```c
+long long sum = 0;
+```
+- Same global variable for the final sum
+- **Shared by all threads** - this is why we need synchronization!
+
+```c
+pthread_mutex_t sum_mutex;
+```
+- **Mutex** (Mutual Exclusion lock) - a locking mechanism
+- Ensures only ONE thread can access `sum` at a time
+- Prevents **race conditions** (when multiple threads try to modify the same variable simultaneously)
+
+---
+
+## **Structure Definition**
+
+```c
+typedef struct {
+    long long start;
+    long long end;
+} ThreadArgs;
+```
+- **Defines a custom data structure** to pass arguments to threads
+- `typedef struct` = creates a new type called `ThreadArgs`
+- Contains two fields:
+  - `start` = starting number for this thread's calculation
+  - `end` = ending number for this thread's calculation
+- Example: Thread 1 might get start=0, end=2500; Thread 2 gets start=2501, end=5000
+
+---
+
+## **The sum_runner Function (Thread Function)**
+
+```c
+void* sum_runner(void* arg)
+```
+- **Function that each thread will execute**
+- Returns `void*` (generic pointer) - required by pthread_create
+- Takes `void* arg` - generic pointer to arguments
+
+```c
+{
+    ThreadArgs *args = (ThreadArgs*) arg;
+```
+- **Type casting** - converts void pointer to ThreadArgs pointer
+- Now we can access the `start` and `end` fields
+
+```c
+    long long local_sum = 0;
+```
+- **Local variable** - each thread has its own copy
+- Stores the partial sum calculated by THIS thread
+- **Key optimization**: Avoids locking on every addition
+
+```c
+    // Calculate partial sum locally (no race condition)
+    for (long long i = args->start; i <= args->end; i++)
+```
+- **Loop through this thread's assigned range**
+- Example: if start=0 and end=2500, loops from 0 to 2500
+
+```c
+    {
+        local_sum += i;
+```
+- **Adds to the LOCAL sum** (not the global one yet)
+- No locking needed here because each thread has its own `local_sum`
+- This is FAST because there's no contention
+
+```c
+    }
+```
+- End of loop
+
+```c
+    // Lock, update global sum, unlock
+    pthread_mutex_lock(&sum_mutex);
+```
+- **Acquires the lock** on the mutex
+- If another thread already has the lock, THIS thread waits
+- Ensures exclusive access to the shared `sum` variable
+
+```c
+    sum += local_sum;
+```
+- **Adds the thread's partial sum to the global sum**
+- This is the ONLY place where we modify the shared variable
+- Protected by the mutex, so it's safe
+
+```c
+    pthread_mutex_unlock(&sum_mutex);
+```
+- **Releases the lock**
+- Allows other threads to access `sum`
+
+```c
+    free(args);
+```
+- **Frees the memory** allocated for the ThreadArgs structure
+- Prevents memory leaks
+
+```c
+    return NULL;
+```
+- **Returns NULL** to indicate thread completion
+- Required by pthread function signature
+
+```c
+}
+```
+- End of function
+
+---
+
+## **The main Function**
+
+```c
+int main(int argc, char **argv) {
+    if(argc < 2)
+    {
+        printf("Usage: %s <num> [num_threads]\n", argv[0]);
+        exit(-1);
+    }
+```
+- **Checks for arguments**
+- Now expects: program name, number to sum to, and optionally number of threads
+
+```c
+    long long limit = atoll(argv[1]);
+```
+- **Converts first argument to number** (same as before)
+
+```c
+    int num_threads = (argc >= 3) ? atoi(argv[2]) : 4;
+```
+- **Determines number of threads to use**
+- **Ternary operator**: `condition ? value_if_true : value_if_false`
+- If user provides 3rd argument, use it; otherwise default to 4 threads
+- `atoi()` = ASCII to Integer (converts string to int)
+- Example: `./program 1000000 8` → uses 8 threads
+
+```c
+    pthread_t threads[num_threads];
+```
+- **Array to store thread identifiers**
+- `pthread_t` = thread ID type
+- Size is `num_threads` (e.g., if 4 threads, creates array of 4)
+
+```c
+    pthread_mutex_init(&sum_mutex, NULL);
+```
+- **Initializes the mutex**
+- Must be done before using the mutex
+- `NULL` = use default attributes
+
+```c
+    long long chunk_size = (limit + 1) / num_threads;
+```
+- **Calculates how many numbers each thread should process**
+- `(limit + 1)` because we're counting from 0 to limit (inclusive)
+- Example: limit=10000, 4 threads → chunk_size = 10001/4 = 2500.25 → 2500
+- **Note**: Integer division truncates decimals
+
+---
+
+### **Creating Threads**
+
+```c
+    // Create threads
+    for (int i = 0; i < num_threads; i++) {
+```
+- **Loop to create each thread**
+- Runs `num_threads` times (e.g., 4 times for 4 threads)
+
+```c
+        ThreadArgs *args = malloc(sizeof(ThreadArgs));
+```
+- **Dynamically allocates memory** for thread arguments
+- `malloc()` = memory allocation
+- `sizeof(ThreadArgs)` = size of the structure
+- Returns a pointer to the allocated memory
+
+```c
+        args->start = i * chunk_size;
+```
+- **Sets the starting number** for this thread
+- `i=0` → start=0
+- `i=1` → start=2500
+- `i=2` → start=5000
+- `i=3` → start=7500
+
+```c
+        args->end = (i == num_threads - 1) ? limit : (i + 1) * chunk_size - 1;
+```
+- **Sets the ending number** for this thread
+- **Ternary operator** checks if this is the LAST thread
+- If last thread: use `limit` (to cover any remaining numbers)
+- Otherwise: `(i+1) * chunk_size - 1`
+- Example with limit=10000, 4 threads:
+  - Thread 0: end = 2500-1 = 2499
+  - Thread 1: end = 5000-1 = 4999
+  - Thread 2: end = 7500-1 = 7499
+  - Thread 3: end = 10000 (last thread gets the exact limit)
+
+```c
+        pthread_create(&threads[i], NULL, sum_runner, args);
+```
+- **Creates and starts a new thread!**
+- Parameters:
+  1. `&threads[i]` = where to store the thread ID
+  2. `NULL` = use default thread attributes
+  3. `sum_runner` = function the thread will execute
+  4. `args` = argument to pass to that function
+- Thread immediately starts running `sum_runner(args)`
+
+```c
+    }
+```
+- End of thread creation loop
+
+---
+
+### **Waiting for Threads**
+
+```c
+    // Wait for all threads to finish
+    for (int i = 0; i < num_threads; i++) {
+```
+- **Loop through all threads**
+
+```c
+        pthread_join(threads[i], NULL);
+```
+- **Waits for thread to complete**
+- Blocks (pauses) the main thread until `threads[i]` finishes
+- `NULL` = we don't care about the return value
+- **Critical**: Without this, main would exit before threads finish!
+
+```c
+    }
+```
+- End of join loop
+
+```c
+    pthread_mutex_destroy(&sum_mutex);
+```
+- **Cleans up the mutex**
+- Frees resources associated with the mutex
+- Good practice after you're done using it
+
+```c
+    printf("Sum is %lld\n", sum);
+```
+- **Prints the final result**
+- All threads have finished, so `sum` is complete
+
+```c
+    return 0;
+}
+```
+- Program ends successfully
+
+---
+
+## **How It Works (Example with limit=10, 2 threads)**
+
+**Setup:**
+- Thread 0: start=0, end=4 → calculates 0+1+2+3+4 = 10
+- Thread 1: start=5, end=10 → calculates 5+6+7+8+9+10 = 45
+
+**Execution Flow:**
+1. Main creates 2 threads
+2. Both threads run `sum_runner` **simultaneously**
+3. Thread 0 calculates local_sum=10
+4. Thread 1 calculates local_sum=45
+5. Thread 0 locks mutex, adds 10 to sum (sum=10), unlocks
+6. Thread 1 locks mutex, adds 45 to sum (sum=55), unlocks
+7. Main waits for both threads (pthread_join)
+8. Prints: "Sum is 55"
+
+---
+
+## **Is This Optimal? Analysis**
+
+### **✅ Good Points:**
+
+1. **Local sum accumulation** - Each thread calculates locally first, only locks once at the end (very efficient!)
+2. **Minimal mutex contention** - Only locks once per thread, not on every iteration
+3. **Work distribution** - Divides work fairly evenly among threads
+4. **Memory cleanup** - Properly frees allocated memory
+
+### **⚠️ Areas for Improvement:**
+
+1. **Memory allocation overhead** - `malloc()` for each thread adds overhead
+2. **Load balancing** - Last thread might get slightly more/less work due to integer division
+3. **Thread count** - Hardcoded default of 4 might not be optimal for all systems
+
+---
+
+## **More Optimal Implementation:**
+
+Here's an improved version:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <pthread.h>
+
+long long sum = 0;
+pthread_mutex_t sum_mutex;
+
+typedef struct {
+    long long start;
+    long long end;
+} ThreadArgs;
+
+void* sum_runner(void* arg)
+{
+    ThreadArgs *args = (ThreadArgs*) arg;
+    long long local_sum = 0;
+    
+    for (long long i = args->start; i <= args->end; i++)
+    {
+        local_sum += i;
+    }
+    
+    pthread_mutex_lock(&sum_mutex);
+    sum += local_sum;
+    pthread_mutex_unlock(&sum_mutex);
+    
+    return NULL;  // No free() needed!
+}
+
+int main(int argc, char **argv) {
+    if(argc < 2)
+    {
+        printf("Usage: %s <num> [num_threads]\n", argv[0]);
+        exit(-1);
+    }
+    
+    long long limit = atoll(argv[1]);
+    int num_threads = (argc >= 3) ? atoi(argv[2]) : 4;
+    
+    pthread_t threads[num_threads];
+    ThreadArgs thread_args[num_threads];  // Stack allocation!
+    pthread_mutex_init(&sum_mutex, NULL);
+    
+    long long chunk_size = (limit + 1) / num_threads;
+    
+    for (int i = 0; i < num_threads; i++) {
+        thread_args[i].start = i * chunk_size;
+        thread_args[i].end = (i == num_threads - 1) ? limit : (i + 1) * chunk_size - 1;
+        
+        pthread_create(&threads[i], NULL, sum_runner, &thread_args[i]);
+    }
+    
+    for (int i = 0; i < num_threads; i++) {
+        pthread_join(threads[i], NULL);
+    }
+    
+    pthread_mutex_destroy(&sum_mutex);
+    printf("Sum is %lld\n", sum);
+    return 0;
+}
+```
+
+**Key improvement:** Uses **stack allocation** instead of `malloc()` - faster and no memory leaks possible!
+
+---
+
+## **Even More Optimal: Mathematical Formula**
+
+For learning purposes, the threading is great, but the **most optimal** solution is:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc, char **argv) {
+    if(argc < 2) {
+        printf("Usage: %s <num>\n", argv[0]);
+        exit(-1);
+    }
+    
+    long long n = atoll(argv[1]);
+    long long sum = n * (n + 1) / 2;  // Mathematical formula!
+    
+    printf("Sum is %lld\n", sum);
+    return 0;
+}
+```
+
+**Why?** The sum formula `n(n+1)/2` is **O(1)** - instant, regardless of n!
+
+---
+
+## **Summary**
+
+Your implementation is **good for a lab assignment** because it:
+- ✅ Demonstrates threading concepts correctly
+- ✅ Uses proper synchronization
+- ✅ Shows performance improvement over sequential version
+
